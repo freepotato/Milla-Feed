@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.3](https://github.com/freepotato/Milla-Feed/compare/v0.1.2...v0.1.3) (2026-12-16)
+
+
+### Features
+
+* **news:** live rankings with category API, multi-source picker and refresh ([7411435](https://github.com/freepotato/Milla-Feed/commit/7411435b550fecb713d000759ad816e9e6c82fd7))
+* **ranking:** sliding window, article quality, adaptive quality and fairness ([56e6430](https://github.com/freepotato/Milla-Feed/commit/56e643090bd69587ffddc0aaeaa6de75f0e98ecf))
+* **ui:** theme color, tab navigation reset, reader share and history date filter ([c74e87a](https://github.com/freepotato/Milla-Feed/commit/c74e87a8702a033118f3b49787c050be0067b173))
+
 ## [0.1.2](https://github.com/freepotato/Milla-Feed/compare/v0.1.1...v0.1.2) (2026-10-30)
 
 
