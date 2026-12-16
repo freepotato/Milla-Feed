@@ -56,6 +56,7 @@ struct HomeView: View {
             // 从详情页返回时同步已读态，不触发网络请求
             if didInitialLoad {
                 viewModel.rebuild(repository: repository, settings: settings)
+                viewModel.recordImpressions(repository: repository)
             }
         }
     }
@@ -108,16 +109,16 @@ struct HomeView: View {
                 .padding(.top, 60)
             } else {
                 ForEach(results) { ranked in
-                    Button {
+                    FeedCardView(
+                        ranked: ranked,
+                        sourceTitle: viewModel.sourceTitles[ranked.sourceID] ?? "未知来源",
+                        isRead: viewModel.readIDs.contains(ranked.id)
+                    )
+                    .contentShape(Rectangle())
+                    .onTapGesture {
                         router.path.append(Route.article(ranked))
-                    } label: {
-                        FeedCardView(
-                            ranked: ranked,
-                            sourceTitle: viewModel.sourceTitles[ranked.sourceID] ?? "未知来源",
-                            isRead: viewModel.readIDs.contains(ranked.id)
-                        )
                     }
-                    .buttonStyle(.plain)
+                    .padding(.horizontal, AppSpacing.screenHorizontal)
                 }
             }
         }
@@ -136,16 +137,16 @@ struct HomeView: View {
 
     private var cardsBlock: some View {
         ForEach(viewModel.visibleItems) { ranked in
-            Button {
+            FeedCardView(
+                ranked: ranked,
+                sourceTitle: viewModel.sourceTitles[ranked.sourceID] ?? "未知来源",
+                isRead: viewModel.readIDs.contains(ranked.id)
+            )
+            .contentShape(Rectangle())
+            .onTapGesture {
                 router.path.append(Route.article(ranked))
-            } label: {
-                FeedCardView(
-                    ranked: ranked,
-                    sourceTitle: viewModel.sourceTitles[ranked.sourceID] ?? "未知来源",
-                    isRead: viewModel.readIDs.contains(ranked.id)
-                )
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, AppSpacing.screenHorizontal)
         }
     }
 

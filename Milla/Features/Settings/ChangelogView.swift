@@ -4,6 +4,7 @@ import SwiftUI
 struct ChangelogView: View {
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppSettings.self) private var settings
 
     private let entries = ChangelogDocument.all
 
@@ -26,10 +27,10 @@ struct ChangelogView: View {
                                 if index == 0 {
                                     Text("最新版本")
                                         .font(.caption2.weight(.medium))
-                                        .foregroundStyle(AppColors.brand)
+                                        .foregroundStyle(settings.themeColor)
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 3)
-                                        .background(AppColors.brand.opacity(0.12))
+                                        .background(settings.themeColor.opacity(0.12))
                                         .clipShape(Capsule())
                                 }
                             }
@@ -37,7 +38,7 @@ struct ChangelogView: View {
                             ForEach(Array(entry.items.enumerated()), id: \.offset) { _, item in
                                 HStack(alignment: .top, spacing: 8) {
                                     Circle()
-                                        .fill(AppColors.brand.opacity(0.5))
+                                        .fill(settings.themeColor.opacity(0.5))
                                         .frame(width: 5, height: 5)
                                         .padding(.top, 7)
                                     Text(item)

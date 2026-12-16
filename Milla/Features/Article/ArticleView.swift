@@ -7,6 +7,7 @@ struct ArticleView: View {
     let ranked: RankedFeedItem
 
     @Environment(FeedRepository.self) private var repository
+    @Environment(AppSettings.self) private var settings
     @Environment(\.dismiss) private var dismiss
 
     @State private var viewModel: ArticleViewModel
@@ -69,13 +70,23 @@ struct ArticleView: View {
         }
         .background(AppColors.screenBackground)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .toolbar {
+            if let link = ranked.item.link {
+                ToolbarItem(placement: .topBarTrailing) {
+                    ShareLink(item: link, subject: Text(ranked.item.title), message: Text(ranked.item.title)) {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .accessibilityLabel("分享")
+                }
+            }
+
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     viewModel.toggleFavorite(repository: repository)
                 } label: {
                     Image(systemName: viewModel.isFavorite ? "star.fill" : "star")
-                        .foregroundStyle(viewModel.isFavorite ? .yellow : AppColors.primaryText)
+                        .foregroundStyle(viewModel.isFavorite ? settings.themeColor : AppColors.primaryText)
                 }
                 .accessibilityLabel(viewModel.isFavorite ? "取消收藏" : "收藏")
             }
@@ -121,7 +132,7 @@ struct ArticleView: View {
         HStack(spacing: 6) {
             Text(sourceTitle)
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(AppColors.brand)
+                .foregroundStyle(settings.themeColor)
             Text("·")
                 .font(.caption)
                 .foregroundStyle(AppColors.tertiaryText)

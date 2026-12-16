@@ -23,16 +23,16 @@ struct FavoritesListView: View {
                     .padding(.top, 80)
                 } else {
                     ForEach(items) { ranked in
-                        Button {
+                        FeedCardView(
+                            ranked: ranked,
+                            sourceTitle: sourceTitles[ranked.sourceID] ?? "未知来源",
+                            isRead: readIDs.contains(ranked.id)
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture {
                             router.path.append(.article(ranked))
-                        } label: {
-                            FeedCardView(
-                                ranked: ranked,
-                                sourceTitle: sourceTitles[ranked.sourceID] ?? "未知来源",
-                                isRead: readIDs.contains(ranked.id)
-                            )
                         }
-                        .buttonStyle(.plain)
+                        .padding(.horizontal, AppSpacing.screenHorizontal)
                     }
                 }
             }
@@ -41,6 +41,7 @@ struct FavoritesListView: View {
         .background(AppColors.screenBackground)
         .navigationTitle("收藏")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
         .onAppear(perform: reload)
     }
 

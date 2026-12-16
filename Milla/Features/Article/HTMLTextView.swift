@@ -93,14 +93,30 @@ struct HTMLTextView: UIViewRepresentable {
             return
         }
 
+        // 已经渲染过同一份正文：直接复用，返回文章页时不再等解析。
+        if let cached = Self.cache.object(forKey: Self.cacheKey(body) as NSString) {
+            textView.attributedText = cached
+            textView.invalidateIntrinsicContentSize()
+            return
+        }
+
+        // 首次渲染前先同步铺一层纯文本，打开文章立即可读，
+        // 富文本解析完成后再原地替换。
+        if textView.attributedText.length == 0 {
+            textView.text = HTMLText.plainText(from: body, maximumLength: 10_000)
+            textView.invalidateIntrinsicContentSize()
+        }
+
         // HTML 导入（含远程图片附件抓取）非常耗时，放后台解析，
         // 完成后回主线程一次性设置——避免长文打开时整页卡住。
         let coordinator = context.coordinator
+        let key = Self.cacheKey(body)
         Task.detached(priority: .userInitiated) { [textView, coordinator] in
             let rendered = SendableAttributedText(value: Self.renderAttributed(from: data))
             await MainActor.run {
                 guard generation == coordinator.generation else { return }
                 if let rendered = rendered.value {
+                    Self.cache.setObject(rendered, forKey: key as NSString)
                     textView.attributedText = rendered
                 } else {
                     textView.text = HTMLText.plainText(from: body, maximumLength: 10_000)
@@ -108,6 +124,18 @@ struct HTMLTextView: UIViewRepresentable {
                 textView.invalidateIntrinsicContentSize()
             }
         }
+    }
+
+    /// 已渲染正文的缓存（同一篇文章再次打开时秒出）。
+    private static let cache: NSCache<NSString, NSAttributedString> = {
+        let cache = NSCache<NSString, NSAttributedString>()
+        cache.countLimit = 20
+        return cache
+    }()
+
+    /// 缓存键：正文长度 + 哈希，避免把整篇 HTML 存成键。
+    private static func cacheKey(_ body: String) -> String {
+        "\(body.count)-\(body.hashValue)"
     }
 
     /// 后台执行：HTML -> AttributedString，并做链接剥离与颜色归一。

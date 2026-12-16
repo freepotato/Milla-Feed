@@ -4,11 +4,12 @@ import MillaCore
 /// 应用根视图：底部 Tab 栏切换「信息流」与「新闻」。
 struct RootView: View {
 
+    @Environment(AppSettings.self) private var settings
     @State private var selection = 0
 
     var body: some View {
         TabView(selection: $selection) {
-            FeedTab()
+            FeedTab(isActive: selection == 0)
                 .tabItem {
                     Label("信息流", systemImage: "list.bullet.rectangle")
                 }
@@ -21,12 +22,14 @@ struct RootView: View {
                 }
                 .tag(1)
         }
-        .tint(AppColors.brand)
+        .tint(settings.themeColor)
     }
 }
 
 /// 信息流 Tab：NavigationStack 承载设置与文章详情。
 struct FeedTab: View {
+
+    let isActive: Bool
 
     @Environment(AppRouter.self) private var router
 
@@ -44,6 +47,10 @@ struct FeedTab: View {
                         FavoritesListView()
                     }
                 }
+        }
+        // 切到新闻 Tab 时清空信息流 Tab 的导航栈，避免回到信息流仍停留在设置/详情页。
+        .onChange(of: isActive) { _, active in
+            if !active { router.path = [] }
         }
     }
 }
@@ -65,6 +72,10 @@ struct NewsTab: View {
                     SettingsView()
                 }
             }
+        }
+        // 切到信息流 Tab 时清空新闻 Tab 的导航栈，避免回到新闻页仍停留在设置页。
+        .onChange(of: isActive) { _, active in
+            if !active { path = [] }
         }
     }
 }

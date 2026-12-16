@@ -19,6 +19,7 @@ final class ArticleViewModel {
 
     func onAppear(repository: FeedRepository) {
         repository.markRead(identifier: ranked.id)
+        repository.recordOpen(sourceID: ranked.sourceID)
         isRead = true
         isFavorite = repository.isFavorite(identifier: ranked.id)
     }

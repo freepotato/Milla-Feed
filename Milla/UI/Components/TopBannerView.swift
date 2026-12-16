@@ -3,15 +3,21 @@ import SwiftUI
 /// 首页顶部横幅：Milla 品牌字 + 搜索框 + 收藏入口 + 设置。
 struct TopBannerView: View {
 
+    @Environment(AppSettings.self) private var settings
+
     @Binding var searchText: String
     let onTapFavorites: () -> Void
     let onTapSettings: () -> Void
 
     var body: some View {
         HStack(spacing: 10) {
+            if settings.settingsButtonOnLeft {
+                settingsButton
+            }
+
             Text("Milla")
                 .font(.system(size: 24, weight: .heavy, design: .rounded))
-                .foregroundStyle(AppColors.brand)
+                .foregroundStyle(settings.themeColor)
 
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
@@ -41,28 +47,35 @@ struct TopBannerView: View {
             Button(action: onTapFavorites) {
                 Image(systemName: "star.fill")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.yellow)
+                    .foregroundStyle(settings.themeColor)
                     .frame(width: 34, height: 34)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("收藏")
 
-            Button(action: onTapSettings) {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(AppColors.primaryText)
-                    .frame(width: 34, height: 34)
-                    .contentShape(Rectangle())
+            if !settings.settingsButtonOnLeft {
+                settingsButton
             }
-            .accessibilityLabel("设置")
         }
         .padding(.horizontal, AppSpacing.screenHorizontal)
         .padding(.top, AppSpacing.bannerTop)
         .padding(.bottom, AppSpacing.bannerBottom)
     }
+
+    private var settingsButton: some View {
+        Button(action: onTapSettings) {
+            Image(systemName: "gearshape")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(AppColors.primaryText)
+                .frame(width: 34, height: 34)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("设置")
+    }
 }
 
 #Preview {
     TopBannerView(searchText: .constant(""), onTapFavorites: {}, onTapSettings: {})
+        .environment(AppSettings())
         .background(AppColors.screenBackground)
 }

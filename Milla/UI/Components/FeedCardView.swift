@@ -5,6 +5,8 @@ import MillaCore
 /// 布局参考公众号信息流，全部使用原生 SwiftUI 组件。
 struct FeedCardView: View {
 
+    @Environment(AppSettings.self) private var settings
+
     let ranked: RankedFeedItem
     let sourceTitle: String
     let isRead: Bool
@@ -30,7 +32,7 @@ struct FeedCardView: View {
                 Text(sourceTitle)
                     .font(.caption)
                     .fontWeight(.medium)
-                    .foregroundStyle(AppColors.brand)
+                    .foregroundStyle(settings.themeColor)
                 Text("·")
                     .font(.caption)
                     .foregroundStyle(AppColors.tertiaryText)
@@ -45,8 +47,8 @@ struct FeedCardView: View {
         .background(AppColors.cardBackground)
         .clipShape(RoundedRectangle(cornerRadius: AppSpacing.cornerRadius, style: .continuous))
         .shadow(color: .black.opacity(0.06), radius: AppSpacing.shadowRadius, x: 0, y: 3)
-        .padding(.horizontal, AppSpacing.screenHorizontal)
         .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
     }
 
     @ViewBuilder
@@ -104,6 +106,8 @@ struct FeedCardView: View {
             FeedCardView(ranked: ranked, sourceTitle: "TechPulse", isRead: true)
         }
         .padding(.vertical)
+        .padding(.horizontal, AppSpacing.screenHorizontal)
     }
+    .environment(AppSettings())
     .background(AppColors.screenBackground)
 }
