@@ -79,53 +79,55 @@
 ## 2. 信息流排序算法伪代码
 
 参数：`dailyLimit`、`sampleSize`（每源）、`qualityScore`（每源 0...1）、
-`qualityWeight = 0.6`、`recencyWeight = 0.4`（可在设置页调整，排序前归一化）。
+`qualityWeight = 0.6`、`recencyWeight = 0.4`、`contentQualityMix = 0`
+（均可在设置页调整，排序前归一化）。
 
 ```text
 输入: sources[], items[], shownIDs(去重池), config, now(可注入时钟)
 
-recencyScore(publishedAt):
+recencyScore(publishedAt, halfLife):
     if publishedAt == nil: return config.missingDateRecency   // 默认 0.25
-    ageHours = max(0, now - publishedAt)
-    return 0.5 ^ (ageHours / halfLifeHours)                   // 默认半衰期 24h
+    return 0.5 ^ (max(0, now - publishedAt) / halfLife)
+
+# App 层：点击反馈微调源级质量分（曝光 < 5 不调整，幅度夹在 base ± 0.15）
+quality(source) = AdaptiveQuality.adjust(base: source.qualityScore,
+                                        opens:, impressions:)
 
 rank(sources, items, shownIDs, config, now):
     sources = sources.filter { $0.isEnabled }
-    items   = items.filter { source 存在且启用 }
-    excludedAsShown = items 中 id ∈ shownIDs 的条目
-    items   = items.filter { id ∉ shownIDs }
+    items   = items.filter { 源存在且启用 }
+    excludedAsShown = items 中 id ∈ shownIDs
 
-    queues = []
     for source in sources:
-        # —— 步骤 2：当日候选 ——
-        candidates = items(from: source).filter { 发布于 now 当天 }
-        if candidates 为空:
-            candidates = 该源最新的条目           # 低频源兜底，不彻底消失
-
-        # —— 步骤 3：dailyLimit 截断（0 = 不限）——
+        # 1. 滑动候选窗口（替代“自然日”过滤，午夜不会切断候选）
+        window = effectiveHalfLife(config.halfLife, source.focus)   # 24h / 96h
+        candidates = 该源 publishedAt > now - window 的条目（严格大于）
+        if candidates 为空: candidates = 该源最新条目      # 低频源兜底，不消失
         candidates = candidates.按发布时间倒序.prefix(source.dailyLimit)
 
-        # —— 打分 ——
-        scored = candidates.map { item in
-            r = recencyScore(item.publishedAt)
-            q = source.qualityScore
-            score = qualityWeight*q + recencyWeight*r
-        }
+        # 2. 打分（文章级质量混合）
+        for item in candidates:
+            r = recencyScore(item.publishedAt, window)
+            q = mix == 0 ? quality(source)
+                         : (1-mix)*quality(source) + mix*ArticleQuality(item)
+            score = wQ*q + wR*r
+        scored[source] = candidates.map(打分)
 
-        # —— 步骤 4：抽样 sampleSize ——
-        sampled = 默认: 确定性 Top-K(score)                      # 稳定可回归
-                  可选: Efraimidis–Spiliotidis 加权随机抽样(可带种子)
-        queues[source] = sampled.按 score 降序
+    # 3. 跨源相似标题去重（中文 bigram / 英文词集合 Jaccard ≥ 0.8）
+    #    只在不同源之间折叠，同源系列文保留 → excludedAsDuplicate
+    scored = dedupeAcrossSources(scored)
 
-    # —— 步骤 5/6：贪心交替合并（多源防霸屏）——
-    result = []
-    lastSourceID = nil
+    # 4. 逐源抽样 sampleSize
+    queues[source] = TopK(scored[source], sampleSize)      # 或加权随机(可复现)
+                      .按 score 降序
+
+    # 5. 交替合并：相邻不同源 + 窗口公平
+    W = max(6, 启用源数)          # 源数 > 6 时窗口必须扩大，否则约束无解
     while 任一队列非空:
-        候选 = 队列中“队首条目 sourceID ≠ lastSourceID”的源
-              （若剩余条目全部同源，则允许同源）
-        选择: 候选中队首 score 最高的源（平分时取源顺序靠前）
-        result.append(该条目); lastSourceID = 该源
-    return RankingOutcome(result, excludedAsShown)
+        候选 = 队首源 ≠ 上一条来源 的队列（无其他源时放宽）
+        优先: 最近 W 条里未出现过的源
+        其次: 候选中队首 score 最高（平分取源顺序靠前）
+    return RankingOutcome(result, excludedAsShown, excludedAsDuplicate)
 ```
 
 首页顺序规则（产品取舍，App 层在算法之上的编排）：
@@ -174,12 +176,13 @@ Milla-Feed/
 │       ├── Package.swift
 │       └── Sources/
 │           ├── MillaCore/
-│           │   ├── Models/             # FeedSource / FeedItem / StableIdentifier
+│           │   ├── Models/             # FeedSource / FeedItem / StableIdentifier / RemoShuangRanked
 │           │   ├── Parsing/            # FeedParser / SwiftFeedParser / HTMLText / FeedDateParser / ContentSanitizer
-│           │   ├── Ranking/            # FeedRankingService / RankingConfiguration
+│           │   ├── Ranking/            # FeedRankingService / RankingConfiguration / ArticleQuality
+│           │   │                       # AdaptiveQuality / TitleSimilarity / TimeOfDayPreset / RankingSignature
 │           │   └── SampleData.swift
 │           └── milla-cli/              # 命令行：rank / verify / --json
-│       └── Tests/MillaCoreTests/       # XCTest（算法 + 解析器 + 净化器）
+│       └── Tests/MillaCoreTests/       # XCTest（算法 + 解析器 + 净化器 + 热榜）
 ├── Milla/                              # ★ iOS App target
 │   ├── App/
 │   │   ├── MillaApp.swift              # @main、SwiftData 容器、环境注入
@@ -187,6 +190,9 @@ Milla-Feed/
 │   │   └── AppRouter.swift
 │   ├── Features/
 │   │   ├── Home/{HomeView,HomeViewModel}.swift
+│   │   ├── DailyNews/{DailyNewsView,DailyNewsViewModel}.swift
+│   │   ├── History/HistoryView.swift
+│   │   ├── Favorites/FavoritesListView.swift
 │   │   ├── Settings/{SettingsView,SettingsViewModel}.swift
 │   │   └── Article/{ArticleView,ArticleViewModel,HTMLTextView,SafariView}.swift
 │   ├── Persistence/
@@ -489,7 +495,7 @@ if #available(iOS 27.1, *) {
 
 按奥卡姆剃刀排序，需要时再做：
 
-1. **收藏列表 / 已读过滤**（数据已在 SwiftData，只差一个入口视图）
+1. ~~收藏列表 / 已读过滤~~ **已实现**（收藏列表 + 已读标记）
 2. 全文本地搜索（Spotlight 索引 `CSSearchableIndex`）
 3. Feed 发现：粘贴网站地址自动探测 `<link rel="alternate">`
 4. OPML 导入 / 导出与 iCloud 同步（CloudKit + SwiftData）
