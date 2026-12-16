@@ -11,6 +11,7 @@ struct DailyNewsView: View {
     let onTapSettings: () -> Void
 
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(AppSettings.self) private var settings
 
     @State private var viewModel = DailyNewsViewModel()
     @State private var selectedLink: SafariLink?
@@ -61,33 +62,44 @@ struct DailyNewsView: View {
     // MARK: - Subviews
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .center, spacing: 8) {
+            if settings.settingsButtonOnLeft {
+                settingsButton
+            }
             Text("每日新闻")
                 .font(.title3.weight(.bold))
                 .foregroundStyle(AppColors.primaryText)
             Spacer()
-            if viewModel.isRefreshing {
-                ProgressView()
-                    .controlSize(.small)
-                    .padding(.trailing, 2)
-            } else if let fetchedAt = viewModel.fetchedAt {
-                Text(DateFormatting.relativeText(from: fetchedAt) + "更新")
-                    .font(.caption)
-                    .foregroundStyle(AppColors.tertiaryText)
-                    .padding(.trailing, 4)
+            // 与设置按钮同高（36pt）居中，保证转圈/时间与齿轮垂直对齐。
+            Group {
+                if viewModel.isRefreshing {
+                    ProgressView()
+                        .controlSize(.small)
+                } else if let fetchedAt = viewModel.fetchedAt {
+                    Text(DateFormatting.relativeText(from: fetchedAt) + "更新")
+                        .font(.caption)
+                        .foregroundStyle(AppColors.tertiaryText)
+                }
             }
-            Button(action: onTapSettings) {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(AppColors.primaryText)
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
+            .frame(height: 36, alignment: .center)
+            if !settings.settingsButtonOnLeft {
+                settingsButton
             }
-            .accessibilityLabel("设置")
         }
         .padding(.horizontal, AppSpacing.screenHorizontal)
         .padding(.top, AppSpacing.bannerTop)
         .padding(.bottom, AppSpacing.bannerBottom)
+    }
+
+    private var settingsButton: some View {
+        Button(action: onTapSettings) {
+            Image(systemName: "gearshape")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(AppColors.primaryText)
+                .frame(width: 36, height: 36)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("设置")
     }
 
     private var generatingBlock: some View {
@@ -115,7 +127,7 @@ struct DailyNewsView: View {
                             .padding(.vertical, 7)
                             .background(
                                 Capsule().fill(
-                                    isSelected ? AppColors.brand : AppColors.cardBackground
+                                    isSelected ? settings.themeColor : AppColors.cardBackground
                                 )
                             )
                     }
@@ -137,7 +149,10 @@ struct DailyNewsView: View {
                     rising: category.key == DailyNewsViewModel.combinedKey
                         ? viewModel.rising
                         : [],
-                    onSelect: { url in selectedLink = SafariLink(url: url) }
+                    isLoading: viewModel.isLoading(category.key),
+                    onSelect: { url in selectedLink = SafariLink(url: url) },
+                    onLoad: { await viewModel.ensureCategoryLoaded(category.key) },
+                    onRefresh: { await viewModel.refresh(force: true) }
                 )
                 .tag(category.key)
             }
@@ -159,7 +174,17 @@ private struct CategoryEntriesPage: View {
 
     let events: [RemoShuangRanked.Entry]
     let rising: [RemoShuangRanked.Rising]
+    let isLoading: Bool
     let onSelect: (URL) -> Void
+    /// 页面出现时确保该分类已加载（缓存缺失时自愈）。
+    let onLoad: () async -> Void
+    /// 下拉刷新回调（强制抓取，绕过 60 秒节流）。
+    let onRefresh: () async -> Void
+
+    @Environment(AppSettings.self) private var settings
+
+    /// 等待选择来源的条目（弹出来源列表）。
+    @State private var sourcePickerEntry: RemoShuangRanked.Entry?
 
     var body: some View {
         ScrollView {
@@ -167,12 +192,62 @@ private struct CategoryEntriesPage: View {
                 if !rising.isEmpty {
                     risingCard
                 }
+                if events.isEmpty, isLoading {
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 60)
+                }
                 ForEach(Array(events.enumerated()), id: \.element.id) { index, event in
                     eventRow(event, index: index)
+                        // 锚定在点击的条目上，系统按页面位置自动选择向上/向下弹出。
+                        .popover(isPresented: isPickingSources(for: event)) {
+                            sourceList(for: event)
+                                .presentationCompactAdaptation(.popover)
+                        }
                 }
             }
             .padding(.bottom, 24)
         }
+        .refreshable { await onRefresh() }
+        .task { await onLoad() }
+    }
+
+    private func isPickingSources(for event: RemoShuangRanked.Entry) -> Binding<Bool> {
+        Binding(
+            get: { sourcePickerEntry?.id == event.id },
+            set: { if !$0 { sourcePickerEntry = nil } }
+        )
+    }
+
+    /// 来源选择列表：字号与新闻条目正文一致，深色模式下同样清晰。
+    private func sourceList(for event: RemoShuangRanked.Entry) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(event.sources.enumerated()), id: \.element.id) { index, source in
+                Button {
+                    sourcePickerEntry = nil
+                    onSelect(source.url)
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(source.name)
+                            .font(.body)
+                            .foregroundStyle(AppColors.primaryText)
+                            .lineLimit(1)
+                        Spacer(minLength: 12)
+                        Image(systemName: "arrow.up.right")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(AppColors.tertiaryText)
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if index < event.sources.count - 1 {
+                    Divider().padding(.leading, 20)
+                }
+            }
+        }
+        .frame(width: 250)
     }
 
     // MARK: 正在升温
@@ -200,12 +275,11 @@ private struct CategoryEntriesPage: View {
                     Divider()
                         .padding(.leading, AppSpacing.cardInner + 20)
                 }
-                Button {
-                    if let url = item.link { onSelect(url) }
-                } label: {
-                    risingRow(item, index: index)
-                }
-                .buttonStyle(.plain)
+                risingRow(item, index: index)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if let url = item.link { onSelect(url) }
+                    }
             }
         }
         .background(
@@ -271,61 +345,74 @@ private struct CategoryEntriesPage: View {
     // MARK: 榜单条目
 
     private func eventRow(_ event: RemoShuangRanked.Entry, index: Int) -> some View {
-        Button {
-            if let url = event.link { onSelect(url) }
-        } label: {
-            HStack(alignment: .top, spacing: 12) {
-                Text("\(index + 1)")
-                    .font(.subheadline.weight(.bold))
-                    .foregroundStyle(index < 3 ? Color.white : AppColors.secondaryText)
-                    .frame(width: 26, height: 26)
-                    .background(
-                        Circle().fill(
-                            index < 3 ? AppColors.brand : AppColors.screenBackground
-                        )
+        HStack(alignment: .top, spacing: 12) {
+            Text("\(index + 1)")
+                .font(.subheadline.weight(.bold))
+                .foregroundStyle(index < 3 ? Color.white : AppColors.secondaryText)
+                .frame(width: 26, height: 26)
+                .background(
+                    Circle().fill(
+                        index < 3 ? settings.themeColor : AppColors.screenBackground
                     )
-                    .padding(.top, 1)
+                )
+                .padding(.top, 1)
 
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(event.title)
-                        .font(.body)
-                        .foregroundStyle(AppColors.primaryText)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .contextMenu {
-                            Button("复制标题", systemImage: "doc.on.doc") {
-                                UIPasteboard.general.string = event.title
-                            }
+            VStack(alignment: .leading, spacing: 5) {
+                Text(event.title)
+                    .font(.body)
+                    .foregroundStyle(AppColors.primaryText)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .contextMenu {
+                        Button("复制标题", systemImage: "doc.on.doc") {
+                            UIPasteboard.general.string = event.title
                         }
-                    HStack(spacing: 6) {
-                        Text(sourceText(event))
-                            .font(.caption)
-                            .fontWeight(.medium)
-                            .foregroundStyle(AppColors.brand)
-                        if !event.heat.isEmpty {
-                            Text("·")
-                                .font(.caption)
-                                .foregroundStyle(AppColors.tertiaryText)
-                            Text(event.heat)
-                                .font(.caption)
-                                .foregroundStyle(AppColors.tertiaryText)
-                        }
-                        Spacer()
                     }
+                HStack(spacing: 6) {
+                    Text(sourceText(event))
+                        .font(.caption)
+                        .fontWeight(.medium)
+                        .foregroundStyle(settings.themeColor)
+                    if !event.heat.isEmpty {
+                        Text("·")
+                            .font(.caption)
+                            .foregroundStyle(AppColors.tertiaryText)
+                        Text(event.heat)
+                            .font(.caption)
+                            .foregroundStyle(AppColors.tertiaryText)
+                    }
+                    Spacer()
                 }
-                Spacer(minLength: 0)
             }
-            .padding(AppSpacing.cardInner)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(AppColors.cardBackground)
-            .clipShape(
-                RoundedRectangle(cornerRadius: AppSpacing.cornerRadius, style: .continuous)
-            )
-            .shadow(color: .black.opacity(0.06), radius: AppSpacing.shadowRadius, x: 0, y: 3)
-            .padding(.horizontal, AppSpacing.screenHorizontal)
+            Spacer(minLength: 0)
         }
-        .buttonStyle(.plain)
+        .padding(AppSpacing.cardInner)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppColors.cardBackground)
+        .clipShape(
+            RoundedRectangle(cornerRadius: AppSpacing.cornerRadius, style: .continuous)
+        )
+        .shadow(color: .black.opacity(0.06), radius: AppSpacing.shadowRadius, x: 0, y: 3)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            open(event)
+        }
+        .padding(.horizontal, AppSpacing.screenHorizontal)
         .accessibilityLabel("第 \(index + 1) 条：\(event.title)")
+    }
+
+    /// 设置选「默认来源打开」时直接用主来源链接；
+    /// 否则多个可查看来源弹出来源列表，只有一个时直接打开。
+    private func open(_ event: RemoShuangRanked.Entry) {
+        if settings.newsOpenPrimarySourceDirectly, let url = event.link {
+            onSelect(url)
+            return
+        }
+        if event.sources.count > 1 {
+            sourcePickerEntry = event
+        } else if let url = event.sources.first?.url ?? event.link {
+            onSelect(url)
+        }
     }
 
     /// "东方财富 等 6 个来源"
