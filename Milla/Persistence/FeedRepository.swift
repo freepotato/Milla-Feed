@@ -209,6 +209,7 @@ final class FeedRepository {
         let shownIDs: Set<String>
         let readIDs: Set<String>
         let favoriteIDs: Set<String>
+        let engagement: [UUID: SourceEngagement]
     }
 
     func loadHomeData(limit: Int = 2000) -> HomeData {
@@ -222,8 +223,41 @@ final class FeedRepository {
             items: articles.map { $0.makeCoreItem() },
             shownIDs: Set(articles.filter(\.shown).map(\.identifier)),
             readIDs: Set(articles.filter(\.isRead).map(\.identifier)),
-            favoriteIDs: Set(articles.filter(\.isFavorite).map(\.identifier))
+            favoriteIDs: Set(articles.filter(\.isFavorite).map(\.identifier)),
+            engagement: engagementBySource()
         )
+    }
+
+    /// 点击反馈计数（源级聚合）：打开数与曝光数。
+    struct SourceEngagement {
+        let opens: Int
+        let impressions: Int
+    }
+
+    func engagementBySource() -> [UUID: SourceEngagement] {
+        Dictionary(
+            allStoredSources().map {
+                ($0.uuid, SourceEngagement(opens: $0.opensCount, impressions: $0.impressionsCount))
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+    }
+
+    /// 记录一次文章打开（源级 +1）。
+    func recordOpen(sourceID: UUID) {
+        guard let source = allStoredSources().first(where: { $0.uuid == sourceID }) else { return }
+        source.opensCount += 1
+        try? context.save()
+    }
+
+    /// 记录一批文章的曝光（同一源合并计数；调用方负责按文章去重）。
+    func recordImpressions(sourceIDs: [UUID]) {
+        guard !sourceIDs.isEmpty else { return }
+        let counts = Dictionary(sourceIDs.map { ($0, 1) }, uniquingKeysWith: +)
+        for source in allStoredSources() where counts[source.uuid] != nil {
+            source.impressionsCount += counts[source.uuid] ?? 0
+        }
+        try? context.save()
     }
 
     func markShown(identifiers: Set<String>) {

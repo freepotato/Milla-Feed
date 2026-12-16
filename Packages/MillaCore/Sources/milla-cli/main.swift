@@ -17,6 +17,7 @@ struct CLIArguments {
     var quality: Double = 0.6
     var recency: Double = 0.4
     var halfLife: Double = 24
+    var mix: Double = 0
     var jsonOutput = false
     var fixturesDirectory: String?
     var runSelfCheck = false
@@ -39,6 +40,10 @@ func parseArguments(_ args: [String]) -> CLIArguments? {
             index += 1
             guard index < args.count, let value = Double(args[index]) else { return nil }
             result.halfLife = value
+        case "--mix":
+            index += 1
+            guard index < args.count, let value = Double(args[index]) else { return nil }
+            result.mix = value
         case "--json":
             result.jsonOutput = true
         case "rank":
@@ -86,7 +91,8 @@ if arguments.runSelfCheck {
 let config = RankingConfiguration(
     qualityWeight: arguments.quality,
     recencyWeight: arguments.recency,
-    recencyHalfLifeHours: arguments.halfLife
+    recencyHalfLifeHours: arguments.halfLife,
+    contentQualityMix: arguments.mix
 )
 
 let now = Date()
@@ -128,7 +134,7 @@ if arguments.jsonOutput {
     FileHandle.standardOutput.write(Data("\n".utf8))
 } else {
     var lines: [String] = []
-    lines.append("Milla 排序结果（\(outcome.ranked.count) 条，去重池排除 \(outcome.excludedAsShown.count) 条）")
+    lines.append("Milla 排序结果（\(outcome.ranked.count) 条，去重池排除 \(outcome.excludedAsShown.count) 条，跨源重复折叠 \(outcome.excludedAsDuplicate.count) 条）")
     lines.append(String(
         format: "权重: quality=%.2f recency=%.2f（归一化后 %.2f / %.2f），半衰期 %.0fh",
         config.qualityWeight,

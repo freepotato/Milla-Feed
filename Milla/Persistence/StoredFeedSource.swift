@@ -17,6 +17,10 @@ final class StoredFeedSource {
     var focusRaw: String?
     var addedAt: Date
     var lastFetchedAt: Date?
+    /// 本地累计：该源文章被打开的次数（用于点击反馈微调质量分）。
+    var opensCount: Int = 0
+    /// 本地累计：该源文章在信息流里被曝光的次数（按文章去重）。
+    var impressionsCount: Int = 0
 
     @Relationship(deleteRule: .cascade, inverse: \StoredFeedArticle.source)
     var articles: [StoredFeedArticle] = []
@@ -31,7 +35,9 @@ final class StoredFeedSource {
         qualityScore: Double = 0.8,
         focus: SourceFocus = .balanced,
         addedAt: Date = Date(),
-        lastFetchedAt: Date? = nil
+        lastFetchedAt: Date? = nil,
+        opensCount: Int = 0,
+        impressionsCount: Int = 0
     ) {
         self.uuid = uuid
         self.title = title
@@ -43,6 +49,8 @@ final class StoredFeedSource {
         self.focusRaw = focus.rawValue
         self.addedAt = addedAt
         self.lastFetchedAt = lastFetchedAt
+        self.opensCount = opensCount
+        self.impressionsCount = impressionsCount
     }
 
     convenience init(_ source: FeedSource) {

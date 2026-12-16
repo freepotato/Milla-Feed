@@ -21,13 +21,18 @@ public struct RankingConfiguration: Codable, Equatable, Sendable {
     /// 随机抽样种子。传入固定值时抽样结果可复现（用于测试）；`nil` 表示随机。
     public var randomSeed: UInt64?
 
+    /// 文章级质量分的混合比例（0...1）。默认 0 表示完全使用源级质量分
+    /// （与旧行为一致）；文档推荐值 0.3。
+    public var contentQualityMix: Double
+
     public init(
         qualityWeight: Double = 0.6,
         recencyWeight: Double = 0.4,
         recencyHalfLifeHours: Double = 24,
         missingDateRecency: Double = 0.25,
         stochasticSampling: Bool = false,
-        randomSeed: UInt64? = nil
+        randomSeed: UInt64? = nil,
+        contentQualityMix: Double = 0
     ) {
         self.qualityWeight = qualityWeight
         self.recencyWeight = recencyWeight
@@ -35,6 +40,7 @@ public struct RankingConfiguration: Codable, Equatable, Sendable {
         self.missingDateRecency = min(max(missingDateRecency, 0), 1)
         self.stochasticSampling = stochasticSampling
         self.randomSeed = randomSeed
+        self.contentQualityMix = min(max(contentQualityMix, 0), 1)
     }
 
     public static let `default` = RankingConfiguration()

@@ -20,26 +20,33 @@ struct SettingsView: View {
             rankingSection(settings: _settings)
             defaultValuesSection(settings: _settings)
             sourcesSection
+            newsSection
             aboutSection
             historySection
             changelogSection
         }
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        .overlay(alignment: .bottomTrailing) {
+            Button {
+                viewModel.draftTitle = ""
+                viewModel.draftURL = ""
+                viewModel.isPresentingAddSheet = true
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 52, height: 52)
+                    .background(Circle().fill(settings.themeColor))
+                    .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+            }
+            .accessibilityLabel("添加订阅源")
+            .padding(.trailing, 20)
+            .padding(.bottom, 16)
+        }
         .sheet(isPresented: $showsChangelog) {
             ChangelogView()
-        }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    viewModel.draftTitle = ""
-                    viewModel.draftURL = ""
-                    viewModel.isPresentingAddSheet = true
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .accessibilityLabel("添加订阅源")
-            }
         }
         .sheet(isPresented: $viewModel.isPresentingAddSheet) {
             addSourceSheet
@@ -65,6 +72,45 @@ struct SettingsView: View {
                 ForEach(AppearanceMode.allCases) { mode in
                     Text(mode.title).tag(mode)
                 }
+            }
+            .pickerStyle(.segmented)
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("主题色")
+                    .font(.subheadline)
+                HStack(spacing: 14) {
+                    ForEach(ThemeColor.allCases) { theme in
+                        let isSelected = settings.themeColorKey == theme.rawValue
+                        Button {
+                            settings.themeColorKey = theme.rawValue
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(theme.color)
+                                    .frame(width: 30, height: 30)
+                                if isSelected {
+                                    Circle()
+                                        .strokeBorder(Color.white, lineWidth: 2.5)
+                                        .frame(width: 30, height: 30)
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundStyle(Color.white)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(theme.name)
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+
+            Picker("设置按钮位置", selection: Binding(
+                get: { settings.settingsButtonOnLeft },
+                set: { settings.settingsButtonOnLeft = $0 }
+            )) {
+                Text("靠右").tag(false)
+                Text("靠左").tag(true)
             }
             .pickerStyle(.segmented)
         }
@@ -98,11 +144,43 @@ struct SettingsView: View {
                 }
             }
 
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("文章质量混合")
+                    Spacer()
+                    Text(String(format: "%.2f", settings.contentQualityMix.wrappedValue))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                Slider(value: settings.contentQualityMix, in: 0...0.6, step: 0.05)
+                Text("0 表示只按订阅源质量分排序；调高后正文更长、有封面与作者的单篇文章更容易靠前。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Toggle("按时段调整排序侧重", isOn: settings.enableTimeOfDayPreset)
+
             Toggle("随机加权抽样", isOn: settings.stochasticSampling)
+
+            Toggle("参数变更后重排现有内容", isOn: settings.rerankOnParameterChange)
+
+            Button {
+                settings.rerankRequested.wrappedValue = true
+            } label: {
+                HStack {
+                    Text("立即重排一次")
+                    Spacer()
+                    if settings.rerankRequested.wrappedValue {
+                        Text("返回首页后生效")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
         } header: {
             Text("信息流排序")
         } footer: {
-            Text("默认 质量 0.6 / 新鲜度 0.4；抽样默认使用确定性 Top-K，结果稳定可回归。")
+            Text("默认 质量 0.6 / 新鲜度 0.4；抽样默认使用确定性 Top-K，结果稳定可回归。默认只对新增文章排序，打开上面的开关或点「立即重排一次」才会重排已有内容。")
         }
     }
 
@@ -143,7 +221,7 @@ struct SettingsView: View {
     private var sourcesSection: some View {
         Section {
             if viewModel.sources.isEmpty {
-                Text("还没有订阅源，点击右上角 + 添加 RSS / Atom 地址。")
+                Text("还没有订阅源，点击右下角 + 添加 RSS / Atom 地址。")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -158,7 +236,7 @@ struct SettingsView: View {
                 } label: {
                     HStack {
                         Circle()
-                            .fill(source.isEnabled ? AppColors.brand : Color.gray.opacity(0.4))
+                            .fill(source.isEnabled ? settings.themeColor : Color.gray.opacity(0.4))
                             .frame(width: 8, height: 8)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(source.title)
@@ -177,6 +255,23 @@ struct SettingsView: View {
             }
         } header: {
             Text("订阅源（\(viewModel.sources.count)）")
+        }
+    }
+
+    private var newsSection: some View {
+        Section {
+            Picker("多来源条目", selection: Binding(
+                get: { settings.newsOpenPrimarySourceDirectly },
+                set: { settings.newsOpenPrimarySourceDirectly = $0 }
+            )) {
+                Text("弹出来源列表").tag(false)
+                Text("默认来源打开").tag(true)
+            }
+            .pickerStyle(.segmented)
+        } header: {
+            Text("每日新闻")
+        } footer: {
+            Text("「弹出来源列表」：点击条目后自己选平台；「默认来源打开」：直接使用标题下方显示的来源（如「今日头条 等 5 个来源」的今日头条）。")
         }
     }
 
@@ -279,6 +374,7 @@ private struct FeedSourceEditView: View {
     let onDeleted: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var isEditingName: Bool
 
     var body: some View {
         Form {
@@ -291,9 +387,11 @@ private struct FeedSourceEditView: View {
                     get: { source.title },
                     set: { source.title = $0; save() }
                 ))
+                .focused($isEditingName)
                 Text(source.urlString)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
             }
 
             Section("每日更新") {
@@ -374,6 +472,10 @@ private struct FeedSourceEditView: View {
         }
         .navigationTitle(source.title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.hidden, for: .tabBar)
+        // 点击输入框以外的区域 / 滑动列表时收起键盘。
+        .scrollDismissesKeyboard(.interactively)
+        .onTapGesture { isEditingName = false }
     }
 
     private func binding<Value>(_ keyPath: ReferenceWritableKeyPath<StoredFeedSource, Value>)

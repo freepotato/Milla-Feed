@@ -31,10 +31,17 @@ public struct RankingOutcome: Sendable, Equatable {
     public let ranked: [RankedFeedItem]
     /// 因已进入去重池而被排除的内容 ID。
     public let excludedAsShown: [String]
+    /// 因跨源标题相似被折叠的内容 ID。
+    public let excludedAsDuplicate: [String]
 
-    public init(ranked: [RankedFeedItem], excludedAsShown: [String]) {
+    public init(
+        ranked: [RankedFeedItem],
+        excludedAsShown: [String],
+        excludedAsDuplicate: [String] = []
+    ) {
         self.ranked = ranked
         self.excludedAsShown = excludedAsShown
+        self.excludedAsDuplicate = excludedAsDuplicate
     }
 }
 
@@ -87,17 +94,21 @@ public enum FeedRankingService {
             return true
         }
 
-        // 3. 逐源：日限 -> 打分 -> 抽样
-        var queues: [(sourceIndex: Int, queue: [RankedFeedItem])] = []
+        // 3. 逐源：窗口 -> 打分（含文章级质量混合）
+        let mix = config.contentQualityMix
+        var scoredBySource: [(sourceIndex: Int, source: FeedSource, scored: [RankedFeedItem])] = []
 
         for (sourceIndex, source) in enabledSources.enumerated() {
             let sourceItems = liveItems.filter { $0.sourceID == source.id }
 
-            let candidates = dailyCandidates(
+            let candidates = recentCandidates(
                 from: sourceItems,
                 dailyLimit: source.dailyLimit,
-                now: now,
-                calendar: calendar
+                windowHours: effectiveHalfLife(
+                    global: config.recencyHalfLifeHours,
+                    focus: source.focus
+                ),
+                now: now
             )
 
             // 按订阅源侧重调整有效权重与半衰期：
@@ -117,17 +128,30 @@ public enum FeedRankingService {
                     halfLifeHours: sourceHalfLife,
                     missingFallback: config.missingDateRecency
                 )
-                let score = sourceWeights.quality * source.qualityScore
+                // 文章级质量分只在 mix > 0 时参与，mix = 0 与旧行为完全一致。
+                let effectiveQuality = mix > 0
+                    ? (1 - mix) * source.qualityScore + mix * ArticleQuality.score(item: item)
+                    : source.qualityScore
+                let score = sourceWeights.quality * effectiveQuality
                     + sourceWeights.recency * recency
                 return RankedFeedItem(
                     item: item,
                     sourceID: source.id,
-                    qualityScore: source.qualityScore,
+                    qualityScore: effectiveQuality,
                     recencyScore: recency,
                     score: score
                 )
             }
 
+            scoredBySource.append((sourceIndex, source, scored))
+        }
+
+        // 4. 跨源相似标题去重：不同源转载同一新闻时只保留得分最高的一条
+        let deduped = dedupeAcrossSources(scoredBySource)
+
+        // 5. 逐源抽样与排序
+        var queues: [(sourceIndex: Int, queue: [RankedFeedItem])] = []
+        for (sourceIndex, source, scored) in deduped.kept {
             let sampled = self.sample(
                 from: scored,
                 sampleSize: source.effectiveSampleSize,
@@ -153,12 +177,68 @@ public enum FeedRankingService {
             }
         }
 
-        // 4. 贪心交替合并
-        let ranked = interleave(queues)
+        // 6. 贪心交替合并（带窗口公平约束）
+        let ranked = interleave(
+            queues,
+            windowSize: max(6, enabledSources.count)
+        )
         return RankingOutcome(
             ranked: ranked,
-            excludedAsShown: excludedAsShown.sorted()
+            excludedAsShown: excludedAsShown.sorted(),
+            excludedAsDuplicate: deduped.excluded
         )
+    }
+
+    // MARK: - 跨源去重
+
+    /// 标题相似度阈值：不同源的同题转载通常措辞几乎一致。
+    static let duplicateSimilarityThreshold = 0.8
+
+    /// 按标题相似度聚类，每组只保留综合分最高的一条；
+    /// 只在不同订阅源之间比较，同源多篇相似标题（如系列文）保留。
+    static func dedupeAcrossSources(
+        _ groups: [(sourceIndex: Int, source: FeedSource, scored: [RankedFeedItem])]
+    ) -> (
+        kept: [(sourceIndex: Int, source: FeedSource, scored: [RankedFeedItem])],
+        excluded: [String]
+    ) {
+        // 全部候选按分数降序，保证每组留下的是得分最高者
+        let flat = groups
+            .flatMap { group in
+                group.scored.map { (group.sourceIndex, group.source, $0) }
+            }
+            .sorted {
+                if $0.2.score != $1.2.score { return $0.2.score > $1.2.score }
+                return $0.2.item.id < $1.2.item.id
+            }
+
+        var keptEntries: [(sourceIndex: Int, source: FeedSource, ranked: RankedFeedItem)] = []
+        var excluded: [String] = []
+
+        for entry in flat {
+            let isDuplicate = keptEntries.contains { kept in
+                kept.source.id != entry.1.id
+                    && TitleSimilarity.jaccard(kept.ranked.item.title, entry.2.item.title)
+                        >= Self.duplicateSimilarityThreshold
+            }
+            if isDuplicate {
+                excluded.append(entry.2.item.id)
+            } else {
+                keptEntries.append((entry.0, entry.1, entry.2))
+            }
+        }
+
+        // 还原成逐源结构（保持原 sourceIndex 顺序）
+        let kept = groups.map { group -> (sourceIndex: Int, source: FeedSource, scored: [RankedFeedItem]) in
+            let ids = keptEntries
+                .filter { $0.sourceIndex == group.sourceIndex }
+                .map(\.ranked.item.id)
+            let byID = Dictionary(
+                uniqueKeysWithValues: group.scored.map { ($0.item.id, $0) }
+            )
+            return (group.sourceIndex, group.source, ids.compactMap { byID[$0] })
+        }
+        return (kept, excluded.sorted())
     }
 
     // MARK: - 侧重调整
@@ -185,16 +265,37 @@ public enum FeedRankingService {
         return max(1, global * multiplier)
     }
 
-    // MARK: - 当日候选 + dailyLimit
+    // MARK: - 滑动候选窗口 + dailyLimit
 
-    static func dailyCandidates(
+    /// 按时间窗口滚动取候选：窗口小时数由订阅源侧重决定
+    /// （均衡/时效 = 全局半衰期，深度 = 全局半衰期 ×4）。
+    ///
+    /// 与 `dailyCandidates` 的「自然日」过滤不同，窗口不会被午夜切断，
+    /// 深度源设置的旧长文续命（`effectiveHalfLife`）因此真正生效：
+    /// 只要文章年龄小于窗口就进入候选，而不要求它与当前时刻同一天。
+    static func recentCandidates(
         from items: [FeedItem],
         dailyLimit: Int,
-        now: Date,
-        calendar: Calendar
+        windowHours: Double,
+        now: Date
     ) -> [FeedItem] {
-        // 新 -> 旧；无时间者排最后
-        let newestFirst = items.sorted {
+        let newestFirst = sortedNewestFirst(items)
+        let cutoff = now.addingTimeInterval(-max(1, windowHours) * 3_600)
+        // 严格大于边界：恰好等于窗口长度的文章落在窗口外。
+        let withinWindow = newestFirst.filter { item in
+            guard let date = item.publishedAt else { return false }
+            return date > cutoff
+        }
+
+        // 窗口内无内容时回退到最新条目，避免更新不频繁的源在信息流里彻底消失
+        let pool = withinWindow.isEmpty ? newestFirst : withinWindow
+        if dailyLimit <= 0 { return pool }
+        return Array(pool.prefix(dailyLimit))
+    }
+
+    /// 新 -> 旧；无时间者排最后，同时间按 ID 稳定排序。
+    private static func sortedNewestFirst(_ items: [FeedItem]) -> [FeedItem] {
+        items.sorted {
             switch ($0.publishedAt, $1.publishedAt) {
             case let (l?, r?):
                 if l != r { return l > r }
@@ -204,6 +305,18 @@ public enum FeedRankingService {
             }
             return $0.id < $1.id
         }
+    }
+
+    // MARK: - 当日候选 + dailyLimit
+
+    /// 旧的「自然日」候选：保留作为基准与兼容路径。
+    static func dailyCandidates(
+        from items: [FeedItem],
+        dailyLimit: Int,
+        now: Date,
+        calendar: Calendar
+    ) -> [FeedItem] {
+        let newestFirst = sortedNewestFirst(items)
 
         let todays = newestFirst.filter { item in
             guard let date = item.publishedAt else { return false }
@@ -250,38 +363,46 @@ public enum FeedRankingService {
 
     // MARK: - 交替合并
 
-    /// 每轮取“剩余条目里综合分最高、且与上一条不同订阅源”的条目；
-    /// 若只剩同一来源，则直接按分数输出。
+    /// 每轮取"剩余条目里综合分最高"的条目，并满足两个约束：
+    /// 1. 相邻两条尽量不同源（仅当没有其他源时才放宽）；
+    /// 2. 窗口公平：最近 `windowSize` 条里还没出现过的源优先，
+    ///    从而保证"每 W 条内每个启用源至少露脸一次"（W = max(6, 源数)，
+    ///    源数 > 6 时窗口随之扩大，否则无解）。
     static func interleave(
-        _ queues: [(sourceIndex: Int, queue: [RankedFeedItem])]
+        _ queues: [(sourceIndex: Int, queue: [RankedFeedItem])],
+        windowSize: Int = 6
     ) -> [RankedFeedItem] {
         var queues = queues
         var result: [RankedFeedItem] = []
         var lastSourceID: UUID?
+        let window = max(1, windowSize)
 
         while queues.contains(where: { !$0.queue.isEmpty }) {
-            var bestIndex: Int?
-            for (index, entry) in queues.enumerated() where !entry.queue.isEmpty {
-                if entry.queue.first?.sourceID == lastSourceID {
-                    // 若还存在其他源的候选，则本轮跳过同源
-                    let hasAlternative = queues.contains {
-                        !$0.queue.isEmpty && $0.queue.first?.sourceID != lastSourceID
-                    }
-                    if hasAlternative { continue }
-                }
-                if bestIndex == nil {
-                    bestIndex = index
-                } else if let current = bestIndex,
-                          entry.queue[0].score > queues[current].queue[0].score {
-                    bestIndex = index
-                } else if let current = bestIndex,
-                          entry.queue[0].score == queues[current].queue[0].score,
-                          entry.sourceIndex < queues[current].sourceIndex {
-                    bestIndex = index
-                }
-            }
+            let nonEmpty = queues.indices.filter { !queues[$0].queue.isEmpty }
 
-            guard let pick = bestIndex else { break }
+            // 约束 1：相邻不同源
+            let adjacentAllowed = nonEmpty.filter { index in
+                nonEmpty.count == 1 || queues[index].queue.first?.sourceID != lastSourceID
+            }
+            let pool = adjacentAllowed.isEmpty ? nonEmpty : adjacentAllowed
+
+            // 约束 2：窗口内未出现的源优先
+            let windowStart = max(0, result.count - window)
+            let inWindow = Set(result[windowStart...].map(\.sourceID))
+            let fresh = pool.filter { index in
+                guard let id = queues[index].queue.first?.sourceID else { return false }
+                return !inWindow.contains(id)
+            }
+            let candidates = fresh.isEmpty ? pool : fresh
+
+            // 组内按综合分降序，同分按源顺序，保证结果确定
+            guard let pick = candidates.min(by: { lhs, rhs in
+                let left = queues[lhs].queue[0]
+                let right = queues[rhs].queue[0]
+                if left.score != right.score { return left.score > right.score }
+                return queues[lhs].sourceIndex < queues[rhs].sourceIndex
+            }) else { break }
+
             let ranked = queues[pick].queue.removeFirst()
             result.append(ranked)
             lastSourceID = ranked.sourceID

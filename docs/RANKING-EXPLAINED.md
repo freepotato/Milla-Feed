@@ -209,10 +209,11 @@ Efraimidis–Spiliotidis 加权随机抽样算法（等价于"给每篇文章按
 
 按投入产出比排序，每条注明改动落点：
 
-1. **点击反馈学习（个性化质量分）**
-   现状：质量分是静态星级。改进：记录每源/每分类的打开率，动态微调 `qualityScore`
-   （如 `q' = 0.9q + 0.1·近期打开率`，带上下限防漂移）。
-   落点：`FeedRepository` 加打开计数 → `HomeViewModel` 组装 `FeedSource` 时注入。
+1. ~~点击反馈学习（个性化质量分）~~ **已实现（Task 2.2）**
+   记录每源打开数与曝光数（源级聚合，同一篇文章一次运行只记一次曝光），
+   用 `AdaptiveQuality.adjust` 微调 `qualityScore`：曝光 < 5 不做调整，
+   调整幅度被 `base ± 0.15` 夹住。
+   落点：`AdaptiveQuality`、`StoredFeedSource.opensCount/impressionsCount`、`FeedRepository`、`HomeViewModel`。
 
 2. **负反馈：屏蔽词 / 静音某源一段时间**
    落点：`FeedRankingService.rank` 入口前过滤，或 `RankingConfiguration` 加 `blockedKeywords`；
@@ -222,21 +223,36 @@ Efraimidis–Spiliotidis 加权随机抽样算法（等价于"给每篇文章按
    让用户手动把某篇钉在顶部。落点：`HomeViewModel` 的顺序表支持手动插入；
    与收藏列表一起做。
 
-4. **去重升级：相似文章合并**
-   同一篇新闻被多个源转载时，保留得分最高者，其余折叠为"另有 N 家报道"。
-   落点：`StableIdentifier` 之外加标题相似度（编辑距离/jaccard）预处理，
-   在漏斗第②级之后做跨源去重。
+4. ~~去重升级：相似文章合并~~ **已实现（Task 2.3）**
+   跨源标题相似度（中文 bigram / 英文词集合的 Jaccard，阈值 0.8）聚类，
+   每组保留得分最高者，其余记入 `RankingOutcome.excludedAsDuplicate`。
+   同源系列文不折叠。
 
 5. ~~半衰期按源个性化~~ **已实现**：通过"筛选侧重"（2.4 节）——
    时效源新鲜度权重 ×2，深度源质量权重 ×2 且半衰期 ×4。
 
-6. **全天节奏感知**
-   早晨偏新闻、夜里偏深度长文（按时段切换权重预设）。落点：`AppSettings` 加预设组，
-   `HomeViewModel` 按 `Calendar.current.hour` 选择配置。
+6. ~~全天节奏感知~~ **已实现（Task 3.2）**
+   `TimeOfDayPreset.preset(for:)` 按小时给出权重与半衰期（6–10 偏时效、11–17 均衡、
+   18–23 与 0–5 偏深度）；设置页开关默认关闭。
 
-7. **多样性指标与防单调**
-   除"相邻不同源"外，再加"每 6 条内每个启用的源至少出现 1 次"的硬约束。
-   落点：`FeedRankingService.interleave`。
+7. ~~多样性指标与防单调~~ **已实现（Task 3.1）**
+   `interleave` 增加窗口公平约束：优先选择最近 W 条里没出现过的源，
+   W = max(6, 启用源数)（源数 > 6 时窗口必须扩大，否则"每 6 条覆盖所有源"无解）。
+
+8. **候选窗口**：`dailyCandidates`（自然日）已在 `rank` 中被
+   `recentCandidates`（按侧重取 24h / 96h 滑动窗口，严格 `>` 边界）替换，
+   深度源的"旧长文续命"才真正生效。
+
+### 9.1 实测效果（`swift run milla-cli`，内置样例数据）
+
+| 配置 | 条数 | 首条 | q 列 |
+|---|---|---|---|
+| 默认（mix 0） | 9 | TechPulse #1（score 0.938） | TechPulse 0.90 / DesignDaily 0.80 |
+| `--mix 0.3` | 9 | TechPulse #1（score 0.848） | TechPulse 0.75 / DesignDaily 0.68 |
+
+- 文章级混合只改变 q 的构成（源级常量 → 源级与文章特征混合），顺序在样例数据上不变；
+- `--mix 0` 与改动前的排序结果逐条一致（`testMixZeroMatchesLegacy` 固定该行为）；
+- `milla-cli rank Fixtures` 头部新增"跨源重复折叠 N 条"统计。
 
 > 改动原则：**算法改动必须落在 MillaCore**（跨平台可测），先用 XCTest 固化期望行为，
 > 再改实现；`milla-cli rank Fixtures` 是最方便的端到端观察窗口。
@@ -246,15 +262,16 @@ Efraimidis–Spiliotidis 加权随机抽样算法（等价于"给每篇文章按
 ## 10. 一页备忘
 
 ```
-漏斗：当日候选 → dailyLimit → sampleSize(打分抽样) → 交替合并
-打分：score = wQ·q + wR·r     q=源星级(静态)  r=0.5^(年龄/半衰期)
-默认：wQ=0.6  wR=0.4  半衰期=24h  无日期 r=0.25
+漏斗：窗口候选 → dailyLimit → sampleSize(打分抽样) → 跨源去重 → 交替合并
+打分：score = wQ·q + wR·r     q=源星级(静态，可被点击反馈微调+文章级混合)  r=0.5^(年龄/半衰期)
+默认：wQ=0.6  wR=0.4  半衰期=24h  无日期 r=0.25  contentQualityMix=0
 侧重：时效=wR×2；深度=wQ×2 且半衰期×4（归一化后参与打分）
+窗口：均衡/时效 24h、深度 96h（严格 > 边界），窗口内为空才回退最新 N 条
 抽样：默认确定性 Top-K；可选加权随机（带种子，可复现）
-合并：贪心交替，相邻不同源
+合并：贪心交替，相邻不同源 + 窗口公平（W=max(6, 源数)）
 时间线：只增不换；排序只作用于新批次；顺序持久化；已见池防"伪新文章"
         信息流只展示最前 30 条，其余按日期归档（设置 → 历史文章）
-每日新闻：数据源=热摸爽榜单 /api/ranked（按 position 顺序；综合=头条下方完整列表，
-          分类=按 sourceCategory 过滤后保持原顺序）+ /api/trends/home（正在升温，仅综合页）
+每日新闻：数据源=热摸爽榜单 /api/ranked（按 position 顺序；综合=首页第一页 TOP 30，
+          分类=/api/category/<slug> 原始顺序）+ /api/trends/home（正在升温，仅综合页）
           每次打开/回到前台后台刷新，先展示本地缓存，抓取完成后直接替换
 ```

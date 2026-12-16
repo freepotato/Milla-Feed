@@ -46,6 +46,16 @@ final class HomeViewModel {
         Array(rankedItems.prefix(Self.timelineLimit))
     }
 
+    /// 本次 App 运行内已记过曝光的文章（同一篇只记一次，避免重建时虚高）。
+    private var impressionRecordedIDs: Set<String> = []
+
+    /// 记录信息流首屏文章的曝光（源级聚合，按文章去重）。
+    func recordImpressions(repository: FeedRepository) {
+        let fresh = visibleItems.filter { impressionRecordedIDs.insert($0.id).inserted }
+        guard !fresh.isEmpty else { return }
+        repository.recordImpressions(sourceIDs: fresh.map(\.sourceID))
+    }
+
     private(set) var sourceTitles: [UUID: String] = [:]
     private(set) var readIDs: Set<String> = []
     private(set) var failureMessage: String?
@@ -94,6 +104,7 @@ final class HomeViewModel {
         }
 
         rebuild(repository: repository, settings: settings)
+        recordImpressions(repository: repository)
     }
 
     /// 仅根据本地数据重建列表（从详情页返回刷新已读态时使用，不发起网络请求，
@@ -101,17 +112,38 @@ final class HomeViewModel {
     func rebuild(repository: FeedRepository, settings: AppSettings) {
         let data = repository.loadHomeData()
 
+        // 用本地点击反馈微调源级质量分（曝光不足时保持原值）。
+        let sources = data.coreSources.map { source -> FeedSource in
+            var adjusted = source
+            let stats = data.engagement[source.id]
+            adjusted.qualityScore = AdaptiveQuality.adjust(
+                base: source.qualityScore,
+                opens: stats?.opens ?? 0,
+                impressions: stats?.impressions ?? 0
+            )
+            return adjusted
+        }
+
         sourceTitles = Dictionary(
-            uniqueKeysWithValues: data.coreSources.map { ($0.id, $0.title) }
+            uniqueKeysWithValues: sources.map { ($0.id, $0.title) }
         )
         readIDs = data.readIDs
 
-        guard !data.coreSources.isEmpty else {
+        guard !sources.isEmpty else {
             state = .empty(message: "还没有订阅源，点击右上角设置添加。")
             return
         }
 
-        let configuration = settings.makeRankingConfiguration()
+        var configuration = settings.makeRankingConfiguration()
+        // 时段预设：按当前小时覆盖权重与半衰期
+        if settings.enableTimeOfDayPreset {
+            let preset = TimeOfDayPreset.preset(
+                for: Calendar.current.component(.hour, from: Date())
+            )
+            configuration.qualityWeight = preset.qualityWeight
+            configuration.recencyWeight = preset.recencyWeight
+            configuration.recencyHalfLifeHours = preset.recencyHalfLifeHours
+        }
         let itemsByID = Dictionary(
             uniqueKeysWithValues: data.items.map { ($0.id, $0) }
         )
@@ -119,7 +151,27 @@ final class HomeViewModel {
         var order = repository.loadOrderedIdentifiers()
         var seen = repository.loadSeenIdentifiers()
 
-        if order.isEmpty && seen.isEmpty {
+        // 排序参数签名：用户显式点"立即重排"或开启了"参数变更后重排"时，
+        // 对全部本地内容重排一次；否则沿用"只排新增批次"的原有行为。
+        let signature = RankingSignature.make(
+            config: configuration,
+            sources: sources
+        )
+        let shouldRerank = settings.rerankRequested
+            || (settings.rerankOnParameterChange
+                && RankingSignature.needsRebuild(
+                    saved: settings.rankingSignature,
+                    current: signature
+                ))
+
+        if shouldRerank, !data.items.isEmpty {
+            order = FeedRankingService.rank(
+                sources: sources,
+                items: data.items,
+                shownIdentifiers: [],
+                config: configuration
+            ).ranked.map(\.id)
+        } else if order.isEmpty && seen.isEmpty {
             // 首批（首次安装 / 旧版本升级后第一次启动）：
             // 当前全部本地内容作为一个批次参与一次排序与抽样，之后顺序固定，
             // 未抽中的文章进入"已见池"，不会在以后冒充新内容。
@@ -129,7 +181,7 @@ final class HomeViewModel {
                 return
             }
             let firstBatch = FeedRankingService.rank(
-                sources: data.coreSources,
+                sources: sources,
                 items: data.items,
                 shownIdentifiers: [],
                 config: configuration
@@ -140,7 +192,7 @@ final class HomeViewModel {
             let newItems = data.items.filter { !seen.contains($0.id) }
             if !newItems.isEmpty {
                 let rankedNew = FeedRankingService.rank(
-                    sources: data.coreSources,
+                    sources: sources,
                     items: newItems,
                     shownIdentifiers: [],
                     config: configuration
@@ -153,6 +205,12 @@ final class HomeViewModel {
         // 当前库中的全部文章记入已见池（含首批抽样未中的）
         seen.formUnion(data.items.map(\.id))
         repository.saveSeenIdentifiers(seen)
+
+        // 记录本次生效的参数签名，并消费"立即重排"请求
+        settings.rankingSignature = signature
+        if settings.rerankRequested {
+            settings.rerankRequested = false
+        }
 
         // 按持久化顺序物化；本地已不存在的条目（如订阅源被删除）从顺序表清理
         var materialized: [RankedFeedItem] = []
